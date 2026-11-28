@@ -50,13 +50,13 @@ export default function AboutPage() {
 
           <div className="row">
             {[
-              { img: '/images/team_members/nisha_soman_managing_director.jpg', name: 'Nisha Soman', role: 'Managing Director', delay: '0s' },
+              { img: '/images/team_members/nisha_soman_managing_director.webp', name: 'Nisha Soman', role: 'Managing Director', delay: '0s' },
               // Hidden: Lancy Nalinakshan is absent from the November 2026 team roster.
               // { img: '/images/team_members/lancy_nalinakshan_deputy_manager.jpg', name: 'Lancy Nalinakshan', role: 'Deputy Manager', delay: '0.2s' },
-              { img: '/images/team_members/teena_thomas_office_manager.jpg', name: 'Teena Thomas', role: 'Office Manager', delay: '0.4s' },
-              { img: '/images/team_members/arun_suresh_care_coordinator.jpg', name: 'Arun Suresh', role: 'Care Coordinator', delay: '0.6s' },
-              { img: '/images/team_members/bency_eldho_care_coordinator.jpg', name: 'Bency Eldho', role: 'Care Coordinator', delay: '0.8s' },
-              { img: '/images/team_members/harikrishnan_madhukumar_care_coordinator.jpg', name: 'Harikrishnan Madhukumar', role: 'Care Coordinator', delay: '1.0s' },
+              { img: '/images/team_members/teena_thomas_office_manager.webp', name: 'Teena Thomas', role: 'Office Manager', delay: '0.4s' },
+              { img: '/images/team_members/arun_suresh_care_coordinator.webp', name: 'Arun Suresh', role: 'Care Coordinator', delay: '0.6s' },
+              { img: '/images/team_members/bency_eldho_care_coordinator.webp', name: 'Bency Eldho', role: 'Care Coordinator', delay: '0.8s' },
+              { img: '/images/team_members/harikrishnan_madhukumar_care_coordinator.webp', name: 'Harikrishnan Madhukumar', role: 'Care Coordinator', delay: '1.0s' },
               { img: '/images/team_members/chetan_kumar_diyora_care_coordinator.webp', name: 'Chetan Kumar Diyora', role: 'Care Coordinator', delay: '1.2s' },
               { img: '/images/team_members/rahul_raveendranathan_care_coordinator.webp', name: 'Rahul Raveendranathan', role: 'Care Coordinator', delay: '1.4s' },
               { img: '/images/team_members/shilpa_charakunnathu_jose_care_coordinator.webp', name: 'Shilpa Charakunnathu Jose', role: 'Care Coordinator', delay: '1.6s' },
