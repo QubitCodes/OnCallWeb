@@ -1,24 +1,13 @@
-'use client';
-
+import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { useAuth } from '@/context/AuthContext';
-import { useEffect } from 'react';
 
-export default function AdminRootPage() {
-  const { isAuthenticated, loadingAuthCheck } = useAuth();
-  useEffect(() => {
-    if (!loadingAuthCheck) {
-      if (isAuthenticated) {
-        redirect('/admin/dashboard');
-      } else {
-        redirect('/admin/login');
-      }
-    }
-  }, [isAuthenticated, loadingAuthCheck]);
+export default async function AdminIndex() {
+  const cookieStore = await cookies();
+  const token = cookieStore.get('token')?.value;
 
-  if (loadingAuthCheck) {
-    return null;
+  if (token) {
+    redirect('/admin/dashboard');
+  } else {
+    redirect('/admin/login');
   }
-
-  return null;
 }

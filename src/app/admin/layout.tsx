@@ -1,40 +1,39 @@
-"use client";
-import "jsvectormap/dist/jsvectormap.css";
-import "flatpickr/dist/flatpickr.min.css";
-import "@/css/satoshi.css";
-import "@/css/style.css";
-import React, { useEffect, useState } from "react";
-import Loader from "@/components/common/Loader";
-import { AuthProvider } from "@/context/AuthContext";
-import ProtectedRoute from "@/components/ProtectedRoute";
-import "./admin.css";
+import type { Metadata } from 'next';
+import { AdminProviders } from '@/components/admin2/Providers';
+import Sidebar from '@/components/admin2/Sidebar';
+import Header from '@/components/admin2/Header';
+import { ToastContainer } from 'react-toastify';
+import 'react-toastify/dist/ReactToastify.css';
+import './globals.css';
 
+export const metadata: Metadata = {
+	title: 'On Call - Admin Dashboard',
+	description: 'Admin dashboard for On Call care service management.',
+	icons: {
+		icon: '/images/favicon.png',
+	},
+};
 
-
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
-  const [loading, setLoading] = useState<boolean>(true);
-
-  // const pathname = usePathname();
-
-  useEffect(() => {
-    setTimeout(() => setLoading(false), 1000);
-  }, []);
-
-  return (
-    <html lang="en">
-      <body suppressHydrationWarning={true}>
-        <AuthProvider>
-          <ProtectedRoute>
-            <div className="dark:bg-boxdark-2 dark:text-bodydark">
-              {loading ? <Loader /> : children}
-            </div>
-          </ProtectedRoute>
-        </AuthProvider>
-      </body>
-    </html>
-  );
+export default function Admin2Layout({ children }: { children: React.ReactNode }) {
+	return (
+		<html lang="en" suppressHydrationWarning>
+			<head>
+				<link rel="icon" href="/images/favicon.png" type="image/png" />
+			</head>
+			<body suppressHydrationWarning>
+		<AdminProviders>
+			<div className="flex h-screen bg-[#f8f9fa] dark:bg-[#171738] text-text-dark dark:text-secondary-100 font-sans transition-colors duration-300">
+				<Sidebar />
+				<div className="flex flex-col flex-1 overflow-hidden">
+					<Header />
+					<main className="flex-1 overflow-y-auto p-4 md:p-6 lg:p-8">
+						{children}
+					</main>
+				</div>
+			</div>
+			<ToastContainer position="top-right" theme="colored" />
+		</AdminProviders>
+	</body>
+</html>
+	);
 }

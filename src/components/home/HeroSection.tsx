@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import Image from 'next/image';
 import axios from '@/lib/api';
@@ -45,29 +46,166 @@ interface SearchResults {
 }
 
 const HeroSection = () => {
-  const [zipcode, setZipcode] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [suggestions, setSuggestions] = useState<any[]>([]);
+  const [selectedLocation, setSelectedLocation] = useState<any | null>(null);
   const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [showResults, setShowResults] = useState(false);
+  const [headerHeight, setHeaderHeight] = useState(85);
+  const [isMounted, setIsMounted] = useState(false);
+
+  const updateHeaderHeight = () => {
+    if (typeof window === 'undefined') return;
+    const headerEl = document.querySelector('header.main-header .header-sticky') || 
+                     document.querySelector('header.main-header') ||
+                     document.querySelector('nav.navbar');
+    if (headerEl) {
+      const rect = headerEl.getBoundingClientRect();
+      if (rect.height > 0) {
+        const h = Math.round(rect.height);
+        setHeaderHeight(h);
+        document.documentElement.style.setProperty('--navbar-height', `${h}px`);
+      }
+    }
+  };
+
+  useEffect(() => {
+    setIsMounted(true);
+    updateHeaderHeight();
+    window.addEventListener('resize', updateHeaderHeight);
+    window.addEventListener('scroll', updateHeaderHeight, { passive: true });
+    return () => {
+      window.removeEventListener('resize', updateHeaderHeight);
+      window.removeEventListener('scroll', updateHeaderHeight);
+    };
+  }, []);
+
+	const suggestionsRef = useRef<HTMLDivElement>(null);
+	const modalSuggestionsRef = useRef<HTMLDivElement>(null);
+
+	useEffect(() => {
+		const clickOutside = (e: MouseEvent) => {
+			const isInsideMain = suggestionsRef.current && suggestionsRef.current.contains(e.target as Node);
+			const isInsideModal = modalSuggestionsRef.current && modalSuggestionsRef.current.contains(e.target as Node);
+			if (!isInsideMain && !isInsideModal) {
+				setSuggestions([]);
+			}
+		};
+		document.addEventListener('mousedown', clickOutside);
+		return () => document.removeEventListener('mousedown', clickOutside);
+	}, []);
 
   useEffect(() => {
     if (showResults) {
+      updateHeaderHeight();
       document.body.style.setProperty('overflow', 'hidden', 'important');
       document.documentElement.style.setProperty('overflow', 'hidden', 'important');
+
+      const handleKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          closeResults();
+        }
+      };
+      window.addEventListener('keydown', handleKeyDown);
+      return () => {
+        window.removeEventListener('keydown', handleKeyDown);
+        document.body.style.removeProperty('overflow');
+        document.documentElement.style.removeProperty('overflow');
+      };
     } else {
       document.body.style.removeProperty('overflow');
       document.documentElement.style.removeProperty('overflow');
     }
-    return () => {
-      document.body.style.removeProperty('overflow');
-      document.documentElement.style.removeProperty('overflow');
-    };
   }, [showResults]);
 
+  useEffect(() => {
+    if (selectedLocation) return;
+    const query = searchQuery.trim();
+    if (query.length < 2) {
+      setSuggestions([]);
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      try {
+        const response = await fetch(`/api/v1/public/locations/search?q=${encodeURIComponent(query)}`);
+        const resData = await response.json();
+        setSuggestions(resData.data || []);
+      } catch (err) {
+        console.error('Failed to fetch suggestions:', err);
+      }
+    }, 600);
+
+    return () => clearTimeout(timer);
+  }, [searchQuery, selectedLocation]);
+
+  const triggerAvailabilitySearch = async (lat: string | number, lon: string | number, name: string) => {
+    setIsSearching(true);
+    setSearchError(null);
+    setSearchResults(null);
+
+    try {
+      const response = await fetch(`/api/v1/services/check-availability`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          lat: parseFloat(lat.toString()),
+          lng: parseFloat(lon.toString())
+        })
+      });
+
+      const resData = await response.json();
+
+      if (response.ok && resData && resData.status) {
+        setSearchResults({
+          postcode: name,
+          data: resData.data.map((srv: any) => ({
+            id: srv.id,
+            name: srv.name,
+            description: srv.description,
+            slug: srv.slug,
+            image: srv.image || '/images/icon-care-1.svg'
+          })),
+          nearby: []
+        });
+        setShowResults(true);
+      } else {
+        // Fallback: Open popup showing "We haven't started here yet"
+        setSearchResults({
+          postcode: name,
+          data: [],
+          nearby: []
+        });
+        setShowResults(true);
+      }
+    } catch (err) {
+      console.error('Search failed:', err);
+      // Fallback: Open popup showing "We haven't started here yet"
+      setSearchResults({
+        postcode: name,
+        data: [],
+        nearby: []
+      });
+      setShowResults(true);
+    } finally {
+      setIsSearching(false);
+    }
+  };
+
+  const handleSelectSuggestion = (suggestion: any) => {
+    setSelectedLocation(suggestion);
+    setSearchQuery(suggestion.display_name.split(',')[0]);
+    setSuggestions([]);
+    triggerAvailabilitySearch(suggestion.lat, suggestion.lon, suggestion.display_name);
+  };
+
   const handleSearch = async () => {
-    if (!zipcode.trim()) {
-      setSearchError('Please enter a postcode');
+    if (!searchQuery.trim()) {
+      setSearchError('Please enter a location');
       return;
     }
 
@@ -76,54 +214,41 @@ const HeroSection = () => {
     setSearchResults(null);
 
     try {
-      // Try to search for services by postcode using the existing API
-      const response = await axios.post(`${API_URL}/check-availability`, {
-        postcode: zipcode.trim().toUpperCase(),
-        includeNearby: true
-      });
+      if (selectedLocation && searchQuery.trim() === selectedLocation.display_name.split(',')[0]) {
+        await triggerAvailabilitySearch(selectedLocation.lat, selectedLocation.lon, selectedLocation.display_name);
+        return;
+      }
 
-      console.log(response.data)
-      setSearchResults(response.data);
-      setShowResults(true);
+      const response = await fetch(`/api/v1/public/locations/search?q=${encodeURIComponent(searchQuery.trim())}`);
+      const resData = await response.json();
+      const data = resData.data || [];
+
+      if (data && data.length > 0) {
+        const match = data[0];
+        setSelectedLocation(match);
+        await triggerAvailabilitySearch(match.lat, match.lon, match.display_name);
+      } else {
+        // Fallback: Open popup showing "We haven't started here yet"
+        setSearchResults({
+          postcode: searchQuery.trim(),
+          data: [],
+          nearby: []
+        });
+        setShowResults(true);
+      }
     } catch (err) {
       console.error('Search failed:', err);
-      // Fallback to mock data if API is not available
-      // const mockResults: SearchResults = {
-      //   postcode: zipcode.trim().toUpperCase(),
-      //   services: [
-      //     {
-      //       service: {
-      //         id: 'mock1',
-      //         name: 'Domiciliary Care',
-      //         description: 'Professional care services in your home',
-      //         slug: 'domiciliary-care',
-      //         category: 'home-care',
-      //         icon: '/images/icon-care-1.svg'
-      //       },
-      //       location: { name: 'Care Center', county: 'Local Area' },
-      //       postcode: zipcode.trim().toUpperCase()
-      //     },
-      //     {
-      //       service: {
-      //         id: 'mock2',
-      //         name: 'Memory & Dementia Care',
-      //         description: 'Specialized dementia and memory care services',
-      //         slug: 'dementia-care',
-      //         category: 'specialist-care',
-      //         icon: '/images/icon-care-2.svg'
-      //       },
-      //       location: { name: 'Specialist Care Unit', county: 'Local Area' },
-      //       postcode: zipcode.trim().toUpperCase()
-      //     }
-      //   ]
-      // };
-      // setSearchResults(mockResults);
-      // setShowResults(true);
+      // Fallback: Open popup showing "We haven't started here yet"
+      setSearchResults({
+        postcode: searchQuery.trim(),
+        data: [],
+        nearby: []
+      });
+      setShowResults(true);
     } finally {
       setIsSearching(false);
     }
   };
-
 
   const handleKeyPress = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter') {
@@ -220,7 +345,7 @@ const HeroSection = () => {
     setSearchError(null);
   };
   return (
-    <div className="hero bg-section dark-section">
+    <div className="hero bg-section dark-section" style={{ position: 'relative', zIndex: 50 }}>
       <div className="container-fluid">
         <div className="row no-gutters">
           <div className="col-lg-12">
@@ -229,7 +354,7 @@ const HeroSection = () => {
               {/* Hero Content Start */}
               <div className="hero-content">
                 {/* Hero Content Box Start */}
-                <div className="hero-content-box">
+                <div className="hero-content-box" style={{ position: 'relative', zIndex: 10 }}>
                   {/* Section Title Start */}
                   <div className="section-title">
                     {/* <h3 className="wow fadeInUp">Discover the power of premium</h3> */}
@@ -251,15 +376,64 @@ const HeroSection = () => {
 
                     {/* Search Box Start */}
                     <div className="search-box-container wow fadeInUp" data-wow-delay="0.3s" style={{ marginBottom: '20px' }}>
-                      <div className="search-box" style={searchBoxInnerStyle}>
-                        <input
-                          type="text"
-                          value={zipcode}
-                          onChange={(e) => setZipcode(e.target.value)}
-                          onKeyPress={handleKeyPress}
-                          placeholder="Enter your postcode (e.g., M1 1AA)"
-                          style={inputStyle}
-                        />
+                      <div className="search-box" style={searchBoxInnerStyle} ref={suggestionsRef}>
+                        <div style={{ position: 'relative', flex: isMobile ? 'none' : 1, width: isMobile ? '100%' : 'auto' }}>
+                          <input
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => {
+                              setSearchQuery(e.target.value);
+                              setSelectedLocation(null);
+                              setSearchError(null);
+                            }}
+                            onKeyPress={handleKeyPress}
+                            placeholder="Enter city or town..."
+                            style={{ ...inputStyle, width: '100%' }}
+                          />
+                          {suggestions.length > 0 && (
+                            <div
+                              style={{
+                                position: 'absolute',
+                                top: '100%',
+                                left: 0,
+                                right: 0,
+                                marginTop: '5px',
+                                backgroundColor: 'white',
+                                border: '1px solid #ddd',
+                                borderRadius: '10px',
+                                boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+                                zIndex: 1000,
+                                maxHeight: '200px',
+                                overflowY: 'auto'
+                              }}
+                            >
+                              {suggestions.map((suggestion, idx) => (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() => handleSelectSuggestion(suggestion)}
+                                  style={{
+                                    width: '100%',
+                                    textAlign: 'left',
+                                    padding: '12px 16px',
+                                    backgroundColor: 'transparent',
+                                    border: 'none',
+                                    borderBottom: '1px solid #eee',
+                                    cursor: 'pointer',
+                                    outline: 'none',
+                                    transition: 'background 0.2s',
+                                    color: '#333'
+                                  }}
+                                  onMouseEnter={(e) => e.currentTarget.style.backgroundColor = '#f5f5f5'}
+                                  onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
+                                >
+                                  <div style={{ fontWeight: '500', fontSize: '14px' }}>{suggestion.display_name.split(',')[0]}</div>
+                                  <div style={{ fontSize: '12px', color: '#666', marginTop: '2px', lineHeight: '1.4' }}>{suggestion.display_name}</div>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                         <button onClick={handleSearch} disabled={isSearching} style={buttonStyle}>
                           {isSearching ? 'Searching...' : 'Search Services'}
                         </button>
@@ -435,300 +609,459 @@ const HeroSection = () => {
             {/* Hero Section End */}
 
             {/* Search Results Modal/Overlay Start */}
-            {showResults && searchResults && (
+            {isMounted && showResults && searchResults ? createPortal(
               <div
                 className="search-results-overlay"
                 style={{
                   position: 'fixed',
-                  top: 0,
+                  top: `${headerHeight}px`,
                   left: 0,
                   right: 0,
                   bottom: 0,
-                  backgroundColor: 'rgba(0, 0, 0, 0.8)',
-                  zIndex: 9999,
+                  backgroundColor: 'rgba(0, 0, 0, 0.75)',
+                  zIndex: 99999,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  padding: '20px'
+                  padding: '16px',
+                  overflowY: 'auto'
                 }}
                 onClick={closeResults}
               >
-                <div
-                  className="search-results-modal"
-                  style={{
-                    backgroundColor: 'white',
-                    borderRadius: '20px',
-                    maxWidth: '800px',
-                    width: '100%',
-                    maxHeight: '85vh',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    position: 'relative',
-                    overflow: 'hidden'
-                  }}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {/* STICKY HEADER AREA */}
-                  <div style={{ 
-                    padding: '25px 30px', 
-                    borderBottom: '1px solid #eee', 
-                    backgroundColor: '#fff', 
-                    zIndex: 10,
-                    flexShrink: 0,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '15px'
+				<div
+					className="search-results-modal"
+					style={{
+						backgroundColor: 'white',
+						borderRadius: '20px',
+						maxWidth: '800px',
+						width: '100%',
+						maxHeight: 'calc(100% - 20px)',
+						display: 'flex',
+						flexDirection: 'column',
+						position: 'relative',
+						overflow: 'hidden',
+						margin: 'auto',
+						boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.15), 0 10px 10px -5px rgba(0, 0, 0, 0.04)'
+					}}
+					onClick={(e) => e.stopPropagation()}
+				>
+					{/* Top Accent Gradient Bar */}
+					<div style={{ height: '4px', background: 'linear-gradient(90deg, #46bdec, #00d2ff)', width: '100%', flexShrink: 0 }} />
+
+					{/* STICKY HEADER AREA */}
+					<div style={{
+						padding: '25px 30px',
+						borderBottom: '1px solid #e5e7eb',
+						backgroundColor: '#fff',
+						zIndex: 10,
+						flexShrink: 0,
+						display: 'flex',
+						flexDirection: 'column',
+						gap: '15px'
+					}}>
+						{/* Top Row: Title & Close Button */}
+						<div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+							<div>
+								<div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+									<span style={{ fontSize: '11px', fontWeight: 'bold', color: '#46bdec', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+										📍 Service Coverage Check
+									</span>
+								</div>
+								<h2 style={{ fontSize: '24px', fontWeight: '800', color: '#111827', margin: '4px 0 8px 0', fontFamily: 'Satoshi, Inter, sans-serif' }}>
+									Available Services
+								</h2>
+								{((searchResults?.data?.length || 0) + (searchResults?.nearby?.length || 0)) > 0 && (
+									<div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+										<p style={{ color: '#4b5563', fontSize: '14px', margin: 0 }}>
+											{(searchResults?.data?.length || 0) + (searchResults?.nearby?.length || 0)} care services found near
+										</p>
+										<span style={{
+											display: 'inline-flex',
+											alignItems: 'center',
+											padding: '2px 10px',
+											borderRadius: '9999px',
+											backgroundColor: '#e0f2fe',
+											color: '#0369a1',
+											fontSize: '13px',
+											fontWeight: '600',
+											border: '1px solid #bae6fd'
+										}}>
+											{searchResults?.postcode}
+										</span>
+									</div>
+								)}
+							</div>
+							<button
+								onClick={closeResults}
+								style={{
+									background: '#f3f4f6',
+									border: 'none',
+									fontSize: '18px',
+									cursor: 'pointer',
+									color: '#4b5563',
+									width: '36px',
+									height: '36px',
+									borderRadius: '50%',
+									display: 'flex',
+									alignItems: 'center',
+									justifyContent: 'center',
+									transition: 'all 0.2s ease',
+									flexShrink: 0
+								}}
+								onMouseEnter={(e) => {
+									e.currentTarget.style.backgroundColor = '#e5e7eb';
+									e.currentTarget.style.color = '#111827';
+									e.currentTarget.style.transform = 'scale(1.05) rotate(90deg)';
+								}}
+								onMouseLeave={(e) => {
+									e.currentTarget.style.backgroundColor = '#f3f4f6';
+									e.currentTarget.style.color = '#4b5563';
+									e.currentTarget.style.transform = 'scale(1) rotate(0deg)';
+								}}
+							>
+								✕
+							</button>
+						</div>
+
+						{/* Inline Search Bar */}
+						<div ref={modalSuggestionsRef} style={{ display: 'flex', gap: '10px', position: 'relative', width: '100%', marginTop: '5px' }}>
+							<div style={{ flex: 1, position: 'relative' }}>
+								{/* Search Icon inside Input */}
+								<div style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none', color: '#9ca3af', display: 'flex', alignItems: 'center' }}>
+									<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+										<circle cx="11" cy="11" r="8"></circle>
+										<line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+									</svg>
+								</div>
+								<input
+									type="text"
+									value={searchQuery}
+									onChange={(e) => {
+										setSearchQuery(e.target.value);
+										setSelectedLocation(null);
+										setSearchError(null);
+									}}
+									onKeyPress={handleKeyPress}
+									placeholder="Change search location..."
+									style={{
+										width: '100%',
+										padding: '12px 16px 12px 42px',
+										border: '1px solid #e5e7eb',
+										borderRadius: '12px',
+										fontSize: '15px',
+										fontWeight: '500',
+										outline: 'none',
+										color: '#111827',
+										backgroundColor: '#f9fafb',
+										transition: 'all 0.2s ease',
+										boxShadow: 'inset 0 1px 2px rgba(0,0,0,0.05)'
+									}}
+									onFocus={(e) => {
+										e.currentTarget.style.borderColor = '#46bdec';
+										e.currentTarget.style.backgroundColor = '#fff';
+										e.currentTarget.style.boxShadow = '0 0 0 3px rgba(70, 189, 236, 0.15), inset 0 1px 2px rgba(0,0,0,0.05)';
+									}}
+									onBlur={(e) => {
+										e.currentTarget.style.borderColor = '#e5e7eb';
+										e.currentTarget.style.backgroundColor = '#f9fafb';
+										e.currentTarget.style.boxShadow = 'inset 0 1px 2px rgba(0,0,0,0.05)';
+									}}
+								/>
+								{suggestions.length > 0 && (
+									<div
+										style={{
+											position: 'absolute',
+											top: '100%',
+											left: 0,
+											right: 0,
+											marginTop: '8px',
+											backgroundColor: 'white',
+											border: '1px solid #e5e7eb',
+											borderRadius: '12px',
+											boxShadow: '0 10px 25px -5px rgba(0,0,0,0.1), 0 8px 10px -6px rgba(0,0,0,0.1)',
+											zIndex: 10000,
+											maxHeight: '220px',
+											overflowY: 'auto',
+											padding: '6px'
+										}}
+									>
+										{suggestions.map((suggestion, idx) => (
+											<button
+												key={idx}
+												type="button"
+												onClick={() => handleSelectSuggestion(suggestion)}
+												style={{
+													width: '100%',
+													textAlign: 'left',
+													padding: '10px 12px',
+													backgroundColor: 'transparent',
+													border: 'none',
+													borderRadius: '8px',
+													cursor: 'pointer',
+													outline: 'none',
+													transition: 'all 0.15s ease',
+													color: '#1f2937',
+													display: 'flex',
+													alignItems: 'flex-start',
+													gap: '10px',
+													marginBottom: idx === suggestions.length - 1 ? 0 : '2px'
+												}}
+												onMouseEnter={(e) => {
+													e.currentTarget.style.backgroundColor = '#f0f9ff';
+													e.currentTarget.style.color = '#0284c7';
+												}}
+												onMouseLeave={(e) => {
+													e.currentTarget.style.backgroundColor = 'transparent';
+													e.currentTarget.style.color = '#1f2937';
+												}}
+											>
+												<span style={{ fontSize: '16px', marginTop: '2px', flexShrink: 0 }}>📍</span>
+												<div style={{ flex: 1, minWidth: 0 }}>
+													<div style={{ fontWeight: '600', fontSize: '14px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+														{suggestion.display_name.split(',')[0]}
+													</div>
+													<div style={{ fontSize: '12px', color: '#6b7280', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+														{suggestion.display_name}
+													</div>
+												</div>
+											</button>
+										))}
+									</div>
+								)}
+							</div>
+							<button
+								onClick={handleSearch}
+								disabled={isSearching}
+								style={{
+									padding: '12px 24px',
+									backgroundColor: '#46bdec',
+									color: 'white',
+									border: 'none',
+									borderRadius: '12px',
+									fontSize: '15px',
+									fontWeight: '600',
+									cursor: isSearching ? 'not-allowed' : 'pointer',
+									opacity: isSearching ? 0.7 : 1,
+									whiteSpace: 'nowrap',
+									boxShadow: '0 4px 6px -1px rgba(70, 189, 236, 0.2), 0 2px 4px -1px rgba(70, 189, 236, 0.1)',
+									transition: 'all 0.2s ease',
+									display: 'flex',
+									alignItems: 'center',
+									gap: '6px'
+								}}
+								onMouseEnter={(e) => {
+									if (!isSearching) {
+										e.currentTarget.style.backgroundColor = '#37aedc';
+										e.currentTarget.style.transform = 'translateY(-1px)';
+										e.currentTarget.style.boxShadow = '0 6px 8px -1px rgba(70, 189, 236, 0.3), 0 4px 6px -1px rgba(70, 189, 236, 0.15)';
+									}
+								}}
+								onMouseLeave={(e) => {
+									e.currentTarget.style.backgroundColor = '#46bdec';
+									e.currentTarget.style.transform = 'translateY(0)';
+									e.currentTarget.style.boxShadow = '0 4px 6px -1px rgba(70, 189, 236, 0.2), 0 2px 4px -1px rgba(70, 189, 236, 0.1)';
+								}}
+							>
+								{isSearching ? (
+									<>
+										<span style={{
+											display: 'inline-block',
+											width: '14px',
+											height: '14px',
+											border: '2px solid rgba(255,255,255,0.3)',
+											borderTopColor: '#fff',
+											borderRadius: '50%',
+											animation: 'spin 1s linear infinite'
+										}} />
+										<style jsx>{`
+											@keyframes spin {
+												to { transform: rotate(360deg); }
+											}
+										`}</style>
+										<span>Checking...</span>
+									</>
+								) : 'Check Area'}
+							</button>
+						</div>
+
+						{/* Search Error inside modal */}
+						{searchError && (
+							<div style={{ color: '#d63384', fontSize: '14px', marginTop: '-5px' }}>
+								{searchError}
+							</div>
+						)}
+					</div>
+
+                  {/* SCROLLABLE CONTENT AREA */}
+                  <div style={{
+                    padding: '25px 30px',
+                    overflowY: 'auto',
+                    flex: 1,
+                    backgroundColor: '#fafafa'
                   }}>
-                    {/* Top Row: Title & Close Button */}
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                      <div>
-                        <h2 style={{ fontSize: '24px', fontWeight: 'bold', color: '#333', marginBottom: '5px' }}>
-                          Available Services
-                        </h2>
-                        {((searchResults?.data?.length || 0) + (searchResults?.nearby?.length || 0)) > 0 && (
-                          <p style={{ color: '#666', fontSize: '15px', margin: 0 }}>
-                            {(searchResults?.data?.length || 0) + (searchResults?.nearby?.length || 0)} services found for <strong>{searchResults?.postcode}</strong>
-                          </p>
-                        )}
+                    {/* Direct Services */}
+                    {(searchResults?.data?.length ?? 0) > 0 && (
+                      <div style={{ marginBottom: '30px' }}>
+                        <h3 style={{ fontSize: '22px', fontWeight: '600', color: '#333', marginBottom: '20px' }}>
+                          Direct Services in Your Area
+                        </h3>
+                        <div className="services-grid" style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '20px' }}>
+                          {searchResults?.data?.map((result: any, index: number) => (
+                            <div
+                              key={index}
+                              style={{
+                                border: '2px solid #46bdec',
+                                borderRadius: '15px',
+                                padding: '20px',
+                                backgroundColor: '#fff'
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '15px' }}>
+                                {result?.image && (
+                                  <Image
+                                    src={result?.image}
+                                    alt=""
+                                    width={50}
+                                    height={70}
+                                    style={{ borderRadius: '8px' }}
+                                  />
+                                )}
+                                <div style={{ flex: 1 }}>
+                                  <h4 style={{ fontSize: '18px', fontWeight: '600', color: '#333', marginBottom: '8px' }}>
+                                    {result?.name}
+                                  </h4>
+                                  {result?.description && (
+                                    <p style={{ color: '#666', fontSize: '14px', marginBottom: '12px', lineHeight: '1.4' }}>
+                                      {result?.description}
+                                    </p>
+                                  )}
+                                  <Link
+                                    href={`/services/${result?.slug}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    style={{
+                                      display: 'inline-block',
+                                      marginTop: '12px',
+                                      padding: '8px 16px',
+                                      backgroundColor: '#46bdec',
+                                      color: 'white',
+                                      textDecoration: 'none',
+                                      borderRadius: '8px',
+                                      fontSize: '14px',
+                                      fontWeight: '500'
+                                    }}
+                                  >
+                                    Learn More
+                                  </Link>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
                       </div>
-                      <button
-                        onClick={closeResults}
-                        style={{
-                          background: '#f1f1f1',
-                          border: 'none',
-                          fontSize: '20px',
-                          cursor: 'pointer',
-                          color: '#333',
-                          width: '36px',
-                          height: '36px',
-                          borderRadius: '50%',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          transition: 'background 0.2s',
-                          flexShrink: 0
-                        }}
-                      >
-                        ×
-                      </button>
-                    </div>
+                    )}
 
-                    {/* Inline Search Bar */}
-                    <div style={{ display: 'flex', gap: '10px' }}>
-                      <input
-                        type="text"
-                        value={zipcode}
-                        onChange={(e) => setZipcode(e.target.value)}
-                        onKeyPress={handleKeyPress}
-                        placeholder="Change postcode (e.g., M1 1AA)"
-                        style={{
-                          flex: 1,
-                          padding: '10px 15px',
-                          border: '1px solid #ddd',
-                          borderRadius: '8px',
-                          fontSize: '15px',
-                          outline: 'none',
-                          color: '#333',
-                          backgroundColor: '#fff'
-                        }}
-                      />
-                      <button 
-                        onClick={handleSearch} 
-                        disabled={isSearching} 
-                        style={{
-                          padding: '10px 20px',
-                          backgroundColor: '#46bdec',
-                          color: 'white',
-                          border: 'none',
-                          borderRadius: '8px',
-                          fontSize: '15px',
-                          fontWeight: '600',
-                          cursor: isSearching ? 'not-allowed' : 'pointer',
-                          opacity: isSearching ? 0.7 : 1,
-                          whiteSpace: 'nowrap'
-                        }}
-                      >
-                        {isSearching ? '...' : 'Search'}
-                      </button>
-                    </div>
+                    {/* Nearby Services */}
+                    {searchResults.nearby && searchResults.nearby.length > 0 && (
+                      <div>
+                        <h3 style={{ fontSize: '22px', fontWeight: '600', color: '#333', marginBottom: '20px' }}>
+                          Nearby Services
+                        </h3>
+                        <div className="services-grid" style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '20px' }}>
+                          {searchResults.nearby.map((result, index) => (
+                            <div
+                              key={index}
+                              style={{
+                                border: '1px solid #ddd',
+                                borderRadius: '15px',
+                                padding: '20px',
+                                backgroundColor: '#f8f9fa'
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '15px' }}>
+                                {result.service.icon && (
+                                  <Image
+                                    src={result.service.icon}
+                                    alt=""
+                                    width={50}
+                                    height={50}
+                                    style={{ borderRadius: '8px' }}
+                                  />
+                                )}
+                                <div style={{ flex: 1 }}>
+                                  <h4 style={{ fontSize: '18px', fontWeight: '600', color: '#333', marginBottom: '8px' }}>
+                                    {result.service.name}
+                                  </h4>
+                                  {result.service.description && (
+                                    <p style={{ color: '#666', fontSize: '14px', marginBottom: '12px', lineHeight: '1.4' }}>
+                                      {result.service.description}
+                                    </p>
+                                  )}
+                                  <div style={{ fontSize: '13px', color: '#888' }}>
+                                    <div><strong>Area:</strong> {result.location.name}</div>
+                                    {result.location.county && (
+                                      <div><strong>County:</strong> {result.location.county}</div>
+                                    )}
+                                    <div><strong>Postcode:</strong> {result.postcode}</div>
+                                  </div>
+                                  <Link
+                                    href={`/services/${result.service.slug}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    style={{
+                                      display: 'inline-block',
+                                      marginTop: '12px',
+                                      padding: '8px 16px',
+                                      backgroundColor: '#6c757d',
+                                      color: 'white',
+                                      textDecoration: 'none',
+                                      borderRadius: '8px',
+                                      fontSize: '14px',
+                                      fontWeight: '500'
+                                    }}
+                                  >
+                                    Learn More
+                                  </Link>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
-                    {/* Search Error inside modal */}
-                    {searchError && (
-                      <div style={{ color: '#d63384', fontSize: '14px', marginTop: '-5px' }}>
-                        {searchError}
+                    {/* No Services Found */}
+                    {((!searchResults?.data || searchResults.data.length === 0) && (!searchResults?.nearby || searchResults.nearby.length === 0)) && (
+                      <div style={{ textAlign: 'center', padding: '40px 20px' }}>
+                        <div style={{ fontSize: '48px', marginBottom: '20px' }}>🔍</div>
+                        <h3 style={{ fontSize: '20px', fontWeight: '600', color: '#333', marginBottom: '10px' }}>
+                          We haven't started here yet
+                        </h3>
+                        <p style={{ color: '#666', fontSize: '16px', marginBottom: '20px', lineHeight: '1.5' }}>
+                          We are currently expanding! We don't have services in {searchResults.postcode ? searchResults.postcode : 'your area'} right now. <br /> Contact us to let us know you're interested!
+                        </p>
+                        <Link
+                          href="/contact"
+                          style={{
+                            display: 'inline-block',
+                            padding: '12px 24px',
+                            backgroundColor: '#46bdec',
+                            color: 'white',
+                            textDecoration: 'none',
+                            borderRadius: '10px',
+                            fontSize: '16px',
+                            fontWeight: '600'
+                          }}
+                        >
+                          Contact Us
+                        </Link>
                       </div>
                     )}
                   </div>
-
-                  {/* SCROLLABLE CONTENT AREA */}
-                  <div style={{ 
-                    padding: '25px 30px', 
-                    overflowY: 'auto', 
-                    flex: 1, 
-                    backgroundColor: '#fafafa' 
-                  }}>
-                  {/* Direct Services */}
-                  {(searchResults?.data?.length ?? 0) > 0 && (
-                    <div style={{ marginBottom: '30px' }}>
-                      <h3 style={{ fontSize: '22px', fontWeight: '600', color: '#333', marginBottom: '20px' }}>
-                        Direct Services in Your Area
-                      </h3>
-                      <div className="services-grid" style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '20px' }}>
-                        {searchResults?.data?.map((result: any, index: number) => (
-                          <div
-                            key={index}
-                            style={{
-                              border: '2px solid #46bdec',
-                              borderRadius: '15px',
-                              padding: '20px',
-                              backgroundColor: '#fff'
-                            }}
-                          >
-                            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '15px' }}>
-                              {result?.image && (
-                                <Image
-                                  src={result?.image}
-                                  alt=""
-                                  width={50}
-                                  height={70}
-                                  style={{ borderRadius: '8px' }}
-                                />
-                              )}
-                              <div style={{ flex: 1 }}>
-                                <h4 style={{ fontSize: '18px', fontWeight: '600', color: '#333', marginBottom: '8px' }}>
-                                  {result?.name}
-                                </h4>
-                                {result?.description && (
-                                  <p style={{ color: '#666', fontSize: '14px', marginBottom: '12px', lineHeight: '1.4' }}>
-                                    {result?.description}
-                                  </p>
-                                )}
-                                <Link
-                                  href={`/services/${result?.slug}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  style={{
-                                    display: 'inline-block',
-                                    marginTop: '12px',
-                                    padding: '8px 16px',
-                                    backgroundColor: '#46bdec',
-                                    color: 'white',
-                                    textDecoration: 'none',
-                                    borderRadius: '8px',
-                                    fontSize: '14px',
-                                    fontWeight: '500'
-                                  }}
-                                >
-                                  Learn More
-                                </Link>
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Nearby Services */}
-                  {searchResults.nearby && searchResults.nearby.length > 0 && (
-                    <div>
-                      <h3 style={{ fontSize: '22px', fontWeight: '600', color: '#333', marginBottom: '20px' }}>
-                        Nearby Services
-                      </h3>
-                      <div className="services-grid" style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '20px' }}>
-                        {searchResults.nearby.map((result, index) => (
-                          <div
-                            key={index}
-                            style={{
-                              border: '1px solid #ddd',
-                              borderRadius: '15px',
-                              padding: '20px',
-                              backgroundColor: '#f8f9fa'
-                            }}
-                          >
-                            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '15px' }}>
-                              {result.service.icon && (
-                                <Image
-                                  src={result.service.icon}
-                                  alt=""
-                                  width={50}
-                                  height={50}
-                                  style={{ borderRadius: '8px' }}
-                                />
-                              )}
-                              <div style={{ flex: 1 }}>
-                                <h4 style={{ fontSize: '18px', fontWeight: '600', color: '#333', marginBottom: '8px' }}>
-                                  {result.service.name}
-                                </h4>
-                                {result.service.description && (
-                                  <p style={{ color: '#666', fontSize: '14px', marginBottom: '12px', lineHeight: '1.4' }}>
-                                    {result.service.description}
-                                  </p>
-                                )}
-                                <div style={{ fontSize: '13px', color: '#888' }}>
-                                  <div><strong>Area:</strong> {result.location.name}</div>
-                                  {result.location.county && (
-                                    <div><strong>County:</strong> {result.location.county}</div>
-                                  )}
-                                  <div><strong>Postcode:</strong> {result.postcode}</div>
-                                </div>
-                                <Link
-                                  href={`/services/${result.service.slug}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  style={{
-                                    display: 'inline-block',
-                                    marginTop: '12px',
-                                    padding: '8px 16px',
-                                    backgroundColor: '#6c757d',
-                                    color: 'white',
-                                    textDecoration: 'none',
-                                    borderRadius: '8px',
-                                    fontSize: '14px',
-                                    fontWeight: '500'
-                                  }}
-                                >
-                                  Learn More
-                                </Link>
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* No Services Found */}
-                  {((!searchResults?.data || searchResults.data.length === 0) && (!searchResults?.nearby || searchResults.nearby.length === 0)) && (
-                    <div style={{ textAlign: 'center', padding: '40px 20px' }}>
-                      <div style={{ fontSize: '48px', marginBottom: '20px' }}>🔍</div>
-                      <h3 style={{ fontSize: '20px', fontWeight: '600', color: '#333', marginBottom: '10px' }}>
-                        We haven't started here yet
-                      </h3>
-                      <p style={{ color: '#666', fontSize: '16px', marginBottom: '20px', lineHeight: '1.5' }}>
-                        We are currently expanding! We don't have services in {searchResults.postcode ? searchResults.postcode : 'your area'} right now. <br /> Contact us to let us know you're interested!
-                      </p>
-                      <Link
-                        href="/contact"
-                        style={{
-                          display: 'inline-block',
-                          padding: '12px 24px',
-                          backgroundColor: '#46bdec',
-                          color: 'white',
-                          textDecoration: 'none',
-                          borderRadius: '10px',
-                          fontSize: '16px',
-                          fontWeight: '600'
-                        }}
-                      >
-                        Contact Us
-                      </Link>
-                    </div>
-                  )}
-                  </div>
                 </div>
-              </div>
-            )}
+              </div>,
+              document.body
+            ) : null}
             {/* Search Results Modal/Overlay End */}
           </div>
 
